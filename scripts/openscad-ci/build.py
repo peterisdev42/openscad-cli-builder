@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from native_formats import verify_native_formats
 
 from runtime_resources import check_source_resources, copy_runtime_resources, smoke_library
 
@@ -23,6 +24,7 @@ SOURCE_REVISIONS = {
     "openscad-2021.01": "41f58fe57c03457a3a8b4dc541ef5654ec3e8c78",
     "openscad-2026.10-TEST4": "5a864f17b6b022904004704f64e6168d2cfb8435",
     "openscad-2026.11-RC0": "9ba0cee7c94785fac0ca8dfe040b965a12a25ed1",
+    "openscad-2026.11-RC1": "2127234b37d77786a7b5b49b4493b37606c96cd5",
 }
 SOURCE_TAG = os.environ.get("OPENSCAD_TAG", "openscad-2026.10-TEST4")
 PREVIEW_EXPORTER = os.environ.get("SCAD_PREVIEW_EXPORTER") == "1"
@@ -32,15 +34,22 @@ SOURCE_COMMIT = os.environ.get("OPENSCAD_COMMIT") or SOURCE_REVISIONS[SOURCE_TAG
 if not re.fullmatch(r"[a-f0-9]{40}", SOURCE_COMMIT):
     raise ValueError("OpenSCAD source revision must be a full 40-character SHA")
 SOURCE_VERSION = SOURCE_TAG.removeprefix("openscad-")
+SOURCE_IS_SNAPSHOT = os.environ.get("OPENSCAD_SNAPSHOT") == "true"
 MODERN_SOURCE = SOURCE_TAG != "openscad-2021.01"
 VCPKG_COMMIT = "6f7ffeb18f99796233b958aaaf14ec7bd4fb64b2"
 MESA_VERSION = "24.3.4"
-WINDOWS_UNICODE_SOURCE_TAG = "openscad-2026.11-RC0"
-WINDOWS_UNICODE_PATCH = HERE / "patches/windows-unicode-rc0.patch"
+LIB3MF_VERSION = "2.3.2"
+LIB3MF_SHA256 = "6e95b05463209425d80ba0e2244fe42f3c761054f6a9e9275a6c81aafea02d05"
+WINDOWS_UNICODE_PATCHES = {
+    SOURCE_REVISIONS["openscad-2026.11-RC0"]: HERE / "patches/windows-unicode-rc0.patch",
+    SOURCE_REVISIONS["openscad-2026.11-RC1"]: HERE / "patches/windows-unicode-rc1.patch",
+}
+GIT_SOURCE_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf")
 MESA_SHA256 = "e641ae27191d387599219694560d221b7feaa91c900bcec46bf444218ed66025"
 NATIVE_TARGETS = ("macos-x64", "macos-arm64", "windows-x64", "linux-x64", "linux-arm64")
 TARGETS = (*NATIVE_TARGETS, "wasm")
 LINUX_GLIBC_BASELINE = "2.35"
+MACOS_DEPLOYMENT_BASELINE = (11, 0)
 LINUX_SYSTEM_LIBRARY = re.compile(
     r"^(ld-linux|lib(c|m|pthread|dl|rt|resolv|util)\.so|lib(GL|GLX|GLdispatch|EGL|glapi)\.)")
 LINUX_LDD_ENTRY = re.compile(r"^\s*(\S+) => (/.+?)\s+\(0x[0-9a-fA-F]+\)\s*$", re.MULTILINE)
@@ -61,6 +70,14 @@ def run(*args, **kwargs):
 
 def output(*args, **kwargs):
     return subprocess.check_output(list(map(str, args)), text=True, **kwargs).strip()
+
+
+def macos_opengl_options():
+    sdk = Path(output("xcrun", "--sdk", "macosx", "--show-sdk-path"))
+    framework = sdk / "System/Library/Frameworks/OpenGL.framework"
+    if not framework.is_dir():
+        raise RuntimeError(f"Selected macOS SDK has no OpenGL framework: {sdk}")
+    return [f"-DOPENGL_gl_LIBRARY={framework}", f"-DOPENGL_glu_LIBRARY={framework}"]
 
 
 def replace_once(text, old, new):
@@ -204,15 +221,25 @@ def patch_source(source):
         patch_legacy_source(source)
 
 
-def patch_windows_unicode(source, commit):
-    """Apply the RC0 Windows patch only to exact, pristine upstream blobs."""
-    if commit != SOURCE_REVISIONS[WINDOWS_UNICODE_SOURCE_TAG]:
-        raise RuntimeError("Windows Unicode patch requires the pinned RC0 source revision")
+def windows_unicode_patch(commit, snapshot):
+    pinned = WINDOWS_UNICODE_PATCHES.get(commit)
+    if pinned is not None:
+        return pinned
+    if snapshot:
+        return WINDOWS_UNICODE_PATCHES[SOURCE_REVISIONS["openscad-2026.11-RC1"]]
+    return None
+
+
+def patch_windows_unicode(source, commit, *, snapshot=False):
+    """Verify pinned blobs or check every patch hunk on an official Snapshot."""
+    patch = windows_unicode_patch(commit, snapshot)
+    if patch is None:
+        raise RuntimeError("Windows Unicode patch requires a pinned upstream source revision")
     blobs = re.findall(r"^diff --git a/(src/[^ ]+) b/\1\nindex ([a-f0-9]{40})\.\.",
-                       WINDOWS_UNICODE_PATCH.read_text(encoding="utf-8"), re.MULTILINE)
+                       patch.read_text(encoding="utf-8"), re.MULTILINE)
     if not blobs:
         raise RuntimeError("Missing Windows Unicode patch preimages")
-    for name, expected in blobs:
+    for name, expected in blobs if commit in WINDOWS_UNICODE_PATCHES else ():
         path = source / name
         if expected == "0" * 40:
             if path.exists():
@@ -220,21 +247,75 @@ def patch_windows_unicode(source, commit):
         else:
             data = path.read_bytes()
             blob = b"blob " + str(len(data)).encode("ascii") + b"\0" + data
-            if hashlib.sha1(blob).hexdigest() != expected:
-                raise RuntimeError(f"Unexpected Windows Unicode patch preimage: {name}")
+            actual = hashlib.sha1(blob).hexdigest()
+            if actual != expected:
+                crlf = data.count(b"\r\n")
+                raise RuntimeError(f"Unexpected Windows Unicode patch preimage: {name} "
+                                   f"(expected blob {expected}, actual blob {actual}, "
+                                   f"SHA256 {hashlib.sha256(data).hexdigest()}, CRLF lines {crlf})")
     # A source copy under .build must be treated as a standalone directory.
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=source.parent.resolve().as_posix())
-    run("git", "apply", "--check", "--whitespace=error-all", WINDOWS_UNICODE_PATCH, cwd=source, env=env)
-    run("git", "apply", "--whitespace=error-all", WINDOWS_UNICODE_PATCH, cwd=source, env=env)
+    run("git", *GIT_SOURCE_CONFIG, "apply", "--check", "--whitespace=error-all", patch,
+        cwd=source, env=env)
+    run("git", *GIT_SOURCE_CONFIG, "apply", "--whitespace=error-all", patch,
+        cwd=source, env=env)
 
 
 def archive_source(repo, destination):
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as stream:
-        run("git", "-C", repo, "archive", "HEAD", stdout=stream)
+        # git archive uses working-tree conversions, including core.autocrlf.
+        run("git", "-C", repo, *GIT_SOURCE_CONFIG, "archive", "HEAD", stdout=stream)
         stream.seek(0)
         with tarfile.open(fileobj=stream) as archive:
             archive.extractall(destination)
+
+
+def install_lib3mf(work, prefix, options):
+    """Build the native 3MF dependency missing from the pinned vcpkg baseline."""
+    url = f"https://codeload.github.com/3MFConsortium/lib3mf/tar.gz/refs/tags/v{LIB3MF_VERSION}"
+    archive = work / f"lib3mf-{LIB3MF_VERSION}.tar.gz"
+    urllib.request.urlretrieve(url, archive)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != LIB3MF_SHA256:
+        raise RuntimeError("lib3mf source checksum mismatch")
+    with tarfile.open(archive) as source_archive:
+        source_archive.extractall(work, filter="data")
+    source = work / f"lib3mf-{LIB3MF_VERSION}"
+    cmake = source / "CMakeLists.txt"
+    text = cmake.read_text()
+    # The upstream pkg-config calls only passed bare library names. Use
+    # imported targets so vcpkg include paths and MSVC library paths are kept.
+    for name, module in (("LIBZIP", "libzip"), ("ZLIB", "zlib")):
+        text = replace_once(text, f"pkg_check_modules({name} REQUIRED {module})",
+                            f"pkg_check_modules({name} REQUIRED IMPORTED_TARGET {module})")
+        text = replace_once(text, 'target_link_libraries(${PROJECT_NAME} ${' + name + '_LIBRARIES})',
+                            f'target_link_libraries(${{PROJECT_NAME}} PRIVATE PkgConfig::{name})')
+    # UUID and Win32 system libraries already use the keyword signature.
+    text = replace_once(text, 'target_link_libraries(${PROJECT_NAME} "-framework Foundation")',
+                        'target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Foundation")')
+    # OpenSCAD's finder searches for 3mf.lib on Windows. Unix already uses
+    # lib3mf with the platform's standard filename suffix.
+    text = replace_once(text, 'PROPERTIES PREFIX "" IMPORT_PREFIX "" )',
+                        'PROPERTIES PREFIX "lib" IMPORT_PREFIX "" OUTPUT_NAME "3mf")')
+    cmake.write_text(text)
+    build = work / "lib3mf-build"
+    run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DUSE_INCLUDED_ZLIB=OFF",
+        "-DUSE_INCLUDED_LIBZIP=OFF", "-DUSE_INCLUDED_SSL=OFF", "-DLIB3MF_TESTS=OFF",
+        *options)
+    run("cmake", "--build", build, "--target", "install", "--parallel", "2")
+    notice = prefix / "share/lib3mf/copyright"
+    notice.parent.mkdir(parents=True, exist_ok=True)
+    base64_source = source / "Libraries/cpp-base64/Source/base64.cpp"
+    base64_notice, end_comment, _ = base64_source.read_text(encoding="utf-8").partition("*/")
+    if not end_comment or not base64_notice.startswith("/*"):
+        raise RuntimeError("Missing bundled cpp-base64 notice")
+    fast_float_notice = HERE / "licenses/fast_float-v6.0.0-MIT.txt"
+    notice.write_text("\n\n".join((
+        (source / "LICENSE").read_text(encoding="utf-8").rstrip(),
+        "Bundled cpp-base64\n" + base64_notice + end_comment,
+        "Bundled fast_float v6.0.0\n" + fast_float_notice.read_text(encoding="utf-8").rstrip(),
+    )) + "\n", encoding="utf-8")
 
 
 def install_dependencies(target, triplet):
@@ -255,6 +336,22 @@ def install_dependencies(target, triplet):
     header_patches = [("cgal", "cgal-iterator-bool.patch")]
     if target.startswith("macos"):
         header_patches.append(("boost-mpl", "boost-mpl-lazy-enum-constants.patch"))
+        # Both GLEW and the CLI use the native CGL provider. The vcpkg
+        # toolchain otherwise prefers a locally installed XQuartz libGL.
+        portfile = vcpkg / "ports/glew/portfile.cmake"
+        opengl_options = "".join(f'\n        "{option}"' for option in macos_opengl_options())
+        portfile.write_text(replace_once(portfile.read_text(), "        -DBUILD_UTILS=OFF",
+                                        "        -DBUILD_UTILS=OFF" + opengl_options))
+        # The pinned Meson port passes the target to C and C++, but GLib
+        # enables Objective-C itself and uses it to link the Darwin dylibs.
+        portfile = vcpkg / "ports/glib/portfile.cmake"
+        portfile.write_text(replace_once(portfile.read_text(), "\nvcpkg_configure_meson(\n",
+            '\nset(deployment_flag "-mmacosx-version-min=${VCPKG_OSX_DEPLOYMENT_TARGET}")\n'
+            'list(APPEND OPTIONS\n'
+            '    "-Dobjc_args=[\'${deployment_flag}\']"\n'
+            '    "-Dobjc_link_args=[\'${deployment_flag}\']"\n'
+            ')\n'
+            'vcpkg_configure_meson(\n'))
         portfile = vcpkg / "ports/gperf/portfile.cmake"
         portfile.write_text(replace_once(portfile.read_text(),
             "    URLS http://ftp.gnu.org/pub/gnu/gperf/gperf-3.1.tar.gz",
@@ -573,6 +670,7 @@ def stage(source, build, work, target, prefix, mesa):
                 for license_file in module.glob("*"):
                     if license_file.is_file() and license_file.name.lower().startswith(("license", "copying")):
                         shutil.copy2(license_file, package / "licenses" / (module.name + "-" + license_file.name))
+    unicode_patch = windows_unicode_patch(SOURCE_COMMIT, SOURCE_IS_SNAPSHOT) if target == "windows-x64" else None
     (package / "build-info.json").write_text(json.dumps({
         "tag": SOURCE_TAG, "commit": SOURCE_COMMIT, "target": target,
         "headless": True, "opengl": True, "nullgl": False,
@@ -581,12 +679,14 @@ def stage(source, build, work, target, prefix, mesa):
         "vcpkg_commit": VCPKG_COMMIT if prefix else None,
         "mesa": MESA_VERSION if mesa else None,
         "msvc_runtime": runtime_version,
-        "lib3mf": target.startswith("linux"),
+        "lib3mf": target.startswith("linux") or MODERN_SOURCE,
+        **({"lib3mf_version": LIB3MF_VERSION, "lib3mf_source_sha256": LIB3MF_SHA256}
+           if prefix and MODERN_SOURCE else {}),
         "manifold": MODERN_SOURCE,
         "asan": False,
         "builder_commit": os.environ.get("GITHUB_SHA"),
-        **({"windows_unicode_patch_sha256": hashlib.sha256(WINDOWS_UNICODE_PATCH.read_bytes()).hexdigest()}
-           if target == "windows-x64" and SOURCE_TAG == WINDOWS_UNICODE_SOURCE_TAG else {}),
+        **({"windows_unicode_patch_sha256": hashlib.sha256(unicode_patch.read_bytes()).hexdigest()}
+           if unicode_patch else {}),
         **({"libc": "glibc", "minimum_glibc": LINUX_GLIBC_BASELINE,
             "required_glibc": linux_glibc_requirement(package), "linux_baseline": "ubuntu-22.04"}
            if target.startswith("linux") else {}),
@@ -636,6 +736,14 @@ def verify_runtime_dependencies(package, target):
         executable_paths = rpaths(executable)
         for binary in binaries:
             check_architecture(binary, target)
+            deployment = re.search(r"^\s*(?:minos|version)\s+(\d+(?:\.\d+)+)\s*$",
+                                   output("xcrun", "vtool", "-show-build", binary), re.MULTILINE)
+            if not deployment:
+                raise RuntimeError(f"Missing macOS deployment target: {binary}")
+            version = tuple(map(int, deployment[1].split(".")))
+            if version[:2] > MACOS_DEPLOYMENT_BASELINE or (
+                    version[:2] == MACOS_DEPLOYMENT_BASELINE and any(version[2:])):
+                raise RuntimeError(f"Mac binary requires macOS {deployment[1]}, above the 11.0 baseline: {binary}")
             for line in output("otool", "-L", binary).splitlines()[1:]:
                 dependency = line.strip().split(" (compatibility version", 1)[0]
                 if dependency.startswith(("/System/Library/", "/usr/lib/")):
@@ -661,7 +769,7 @@ def verify_runtime_dependencies(package, target):
     print(f"Verified bundled runtime dependencies: {target}", flush=True)
 
 
-def smoke_test(package, target, work):
+def smoke_test(package, target, work, archive=None):
     verify_runtime_dependencies(package, target)
     binary = package / "bin" / ("openscad.exe" if target.startswith("windows") else
                                 "openscad-preview-exporter" if PREVIEW_EXPORTER else "openscad")
@@ -704,7 +812,7 @@ def smoke_test(package, target, work):
                    + ["--imgsize=256,256"])]
         if MODERN_SOURCE:
             checks.append(("manifold.png", ["--backend=Manifold", "--render", "--imgsize=256,256"]))
-        if target.startswith("linux"):
+        if target.startswith("linux") or MODERN_SOURCE:
             checks.append(("model.3mf", []))
         for name, flags in checks:
             run(binary, *flags, "-o", test / name, model, env=env, cwd=test, stdout=stream, stderr=subprocess.STDOUT)
@@ -755,6 +863,46 @@ def smoke_test(package, target, work):
         run(binary, "--info", env=env, cwd=test, stdout=stream, stderr=subprocess.STDOUT)
     if re.search(r"ERROR:|WARNING: Can't open|WARNING: Ignoring unknown module|Could not initialize localization", log.read_text()):
         raise RuntimeError("Smoke test reported a missing resource or rendering error")
+    if archive is not None and not PREVIEW_EXPORTER:
+        executable = (package / "OpenSCAD.app/Contents/MacOS/OpenSCAD" if target.startswith("macos") else
+                      binary.with_name("openscad-bin") if target.startswith("linux") else binary)
+        verify_native_formats(binary, work / "native-formats", env,
+                              target.startswith("linux") or MODERN_SOURCE, {
+            "versionOutput": result.stdout.strip(),
+            "buildInfo": json.loads((package / "build-info.json").read_text(encoding="utf-8")),
+            "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "binarySha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+        })
+
+
+def package_cli(source, build, work, target, prefix, mesa):
+    package = stage(source, build, work, target, prefix, mesa)
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    archive = Path(shutil.make_archive(str(dist / package.name),
+                   "zip" if target.startswith("windows") else "gztar", package.parent, package.name))
+    # Test a fresh extraction from a path containing spaces, with the original
+    # install tree hidden so absolute dependency paths cannot accidentally pass.
+    relocated = work / "relocated package"
+    relocated.mkdir()
+    shutil.unpack_archive(archive, relocated)
+    hidden = []
+    for original in (build, ROOT / ".build/installed"):
+        if original.exists():
+            renamed = original.with_name(original.name + "-hidden")
+            original.rename(renamed)
+            hidden.append((original, renamed))
+    try:
+        smoke_test(relocated / package.name, target, work, archive)
+    finally:
+        for original, renamed in reversed(hidden):
+            renamed.rename(original)
+        log = work / "smoke/smoke.log"
+        if log.exists():
+            print(log.read_text(errors="replace"), flush=True)
+    (dist / (archive.name + ".sha256")).write_text(
+        hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+
 
 
 def main():
@@ -778,8 +926,8 @@ def main():
         path = line.split()[1]
         archive_source(repo / path, source / path)
     patch_source(source)
-    if target == "windows-x64" and SOURCE_TAG == WINDOWS_UNICODE_SOURCE_TAG:
-        patch_windows_unicode(source, SOURCE_COMMIT)
+    if target == "windows-x64" and (SOURCE_COMMIT in WINDOWS_UNICODE_PATCHES or SOURCE_IS_SNAPSHOT):
+        patch_windows_unicode(source, SOURCE_COMMIT, snapshot=SOURCE_IS_SNAPSHOT)
     if PREVIEW_EXPORTER:
         from preview_exporter.patch import patch_preview_exporter
         patch_preview_exporter(source)
@@ -806,6 +954,9 @@ def main():
                     f"-DVCPKG_OVERLAY_TRIPLETS={HERE}/triplets", "-DVCPKG_MANIFEST_MODE=OFF"]
     if target.startswith("macos"):
         options += [f"-DCMAKE_OSX_ARCHITECTURES={'arm64' if target.endswith('arm64') else 'x86_64'}"]
+        options += macos_opengl_options()
+    if prefix and MODERN_SOURCE and not (PREVIEW_EXPORTER and os.environ.get("SCAD_REUSE_VCPKG") == "1"):
+        install_lib3mf(work, prefix, options)
     if target.startswith("windows"):
         options += [f"-DFLEX_EXECUTABLE={shutil.which('win_flex')}",
                     f"-DBISON_EXECUTABLE={shutil.which('win_bison')}"]
@@ -816,39 +967,13 @@ def main():
                     "-DUSE_MIMALLOC=OFF", "-DENABLE_MANIFOLD=ON", "-DENABLE_CGAL=ON",
                     "-DENABLE_HIDAPI=OFF", "-DENABLE_SPNAV=OFF", "-DENABLE_GAMEPAD=OFF",
                     "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"]
-        options += (["-DCMAKE_REQUIRE_FIND_PACKAGE_Lib3MF=ON"] if target.startswith("linux") else
-                    ["-DCMAKE_REQUIRE_FIND_PACKAGE_Lib3MF=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_Lib3MF=ON"])
+        options += ["-DCMAKE_REQUIRE_FIND_PACKAGE_Lib3MF=ON"]
     build = work / "build"
     run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         "-DHEADLESS=ON", "-DNULLGL=OFF", "-DINFO=OFF", *options)
     # Report all translation-unit failures together instead of stopping at the first.
     run("cmake", "--build", build, "--target", "OpenSCADExe" if MODERN_SOURCE else "OpenSCAD", "--parallel", "2", "--", "-k", "0")
-    package = stage(source, build, work, target, prefix, mesa)
-    dist = ROOT / "dist"
-    dist.mkdir(exist_ok=True)
-    archive = Path(shutil.make_archive(str(dist / package.name),
-                   "zip" if target.startswith("windows") else "gztar", package.parent, package.name))
-    # Test a fresh extraction from a path containing spaces, with the original
-    # install tree hidden so absolute dependency paths cannot accidentally pass.
-    relocated = work / "relocated package"
-    relocated.mkdir()
-    shutil.unpack_archive(archive, relocated)
-    hidden = []
-    for original in (build, ROOT / ".build/installed"):
-        if original.exists():
-            renamed = original.with_name(original.name + "-hidden")
-            original.rename(renamed)
-            hidden.append((original, renamed))
-    try:
-        smoke_test(relocated / package.name, target, work)
-    finally:
-        for original, renamed in reversed(hidden):
-            renamed.rename(original)
-        log = work / "smoke/smoke.log"
-        if log.exists():
-            print(log.read_text(errors="replace"), flush=True)
-    (dist / (archive.name + ".sha256")).write_text(
-        hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+    package_cli(source, build, work, target, prefix, mesa)
 
 
 if __name__ == "__main__":

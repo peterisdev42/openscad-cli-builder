@@ -54,7 +54,7 @@ index 1eb079ef54fba4a20aa557be63a4e03c2358903d..83cc9b9cf0a4fab9178f0ed3badd81e1
        }
      }
 diff --git a/src/core/AST.cc b/src/core/AST.cc
-index 9a3c6263499261fa0a78570ab5f8c1deaadbb0fc..795f2b5ca161f26071c215cdfe8cb511823fe001 100644
+index 9a3c6263499261fa0a78570ab5f8c1deaadbb0fc..211392ccf77f56b151a5a25b47182add0f7de693 100644
 --- a/src/core/AST.cc
 +++ b/src/core/AST.cc
 @@ -1,3 +1,5 @@
@@ -63,7 +63,15 @@ index 9a3c6263499261fa0a78570ab5f8c1deaadbb0fc..795f2b5ca161f26071c215cdfe8cb511
  #include "core/AST.h"
 
  #include <filesystem>
-@@ -30,7 +32,7 @@ bool Location::isNone() const
+@@ -27,10 +29,15 @@
+   return ((*this) == Location::NONE);
+ }
+
++std::string Location::fileName() const
++{
++  return path ? WindowsPath::genericUtf8(*path) : "";
++}
++
  std::string Location::toRelativeString(const std::string& docPath) const
  {
    if (this->isNone()) return "location unknown";
@@ -72,8 +80,21 @@ index 9a3c6263499261fa0a78570ab5f8c1deaadbb0fc..795f2b5ca161f26071c215cdfe8cb511
           std::to_string(this->firstLine());
  }
 
+diff --git a/src/core/AST.h b/src/core/AST.h
+index e96735a3412918531621d71996001da7f4d21d4a..29a545d6c1ebefeb7e3b8db946fcbb8940bee4a0 100644
+--- a/src/core/AST.h
++++ b/src/core/AST.h
+@@ -21,7 +21,7 @@
+   {
+   }
+
+-  [[nodiscard]] std::string fileName() const { return path ? path->generic_string() : ""; }
++  [[nodiscard]] std::string fileName() const;
+   [[nodiscard]] const fs::path& filePath() const
+   {
+     static const fs::path empty_path;
 diff --git a/src/core/ImportNode.cc b/src/core/ImportNode.cc
-index c762976fbe4342037d80776e6bb7975d6550e888..0a273e0b80402451d9cabcfe543e310aace66b3b 100644
+index c762976fbe4342037d80776e6bb7975d6550e888..9d9e433a3e04b7b201ef31628a34ee8c28e5f663 100644
 --- a/src/core/ImportNode.cc
 +++ b/src/core/ImportNode.cc
 @@ -24,6 +24,8 @@
@@ -122,7 +143,7 @@ index c762976fbe4342037d80776e6bb7975d6550e888..0a273e0b80402451d9cabcfe543e310a
  {
    std::ostringstream stream;
 -  fs::path path((std::string)this->filename);
-+  const auto path = fs::u8path(this->filename);
++  const auto path = fs::u8path(static_cast<std::string>(this->filename));
 
    stream << this->name();
    stream << "(file = " << this->filename;
@@ -425,7 +446,7 @@ index 8c78e3694e26bfb5d87d94649986735143ce64d6..5f1786bad8b890e2dcd1f75440d5828f
    //        PRINTB_NOCACHE("New module: %s %p", "root" % rootfile);
 
 diff --git a/src/core/parsersettings.cc b/src/core/parsersettings.cc
-index ed039b2a5e985fc8f76acbf12564f6da640fbee2..28a0c93e696e8c4e7ad7d564ffad7585cead9145 100644
+index ed039b2a5e985fc8f76acbf12564f6da640fbee2..d22a0f9044582e9511957c900b3a2009f1aed82b 100644
 --- a/src/core/parsersettings.cc
 +++ b/src/core/parsersettings.cc
 @@ -1,3 +1,5 @@
@@ -475,7 +496,7 @@ index ed039b2a5e985fc8f76acbf12564f6da640fbee2..28a0c93e696e8c4e7ad7d564ffad7585
      }
    }
    return {};
-@@ -147,17 +149,17 @@ fs::path get_library_for_path(const fs::path& localpath)
+@@ -147,17 +149,21 @@ fs::path get_library_for_path(const fs::path& localpath)
  void parser_init()
  {
    // Add paths from OPENSCADPATH before adding built-in paths
@@ -490,6 +511,10 @@ index ed039b2a5e985fc8f76acbf12564f6da640fbee2..28a0c93e696e8c4e7ad7d564ffad7585
             boost::make_split_iterator(paths, boost::first_finder(sep, boost::is_iequal()));
           it != string_split_iterator(); ++it) {
        auto str{boost::copy_range<std::string>(*it)};
++      // Windows path-list entries can be wrapped in quotes by callers.
++      if (str.size() >= 2 && str.front() == '"' && str.back() == '"') {
++        str = str.substr(1, str.size() - 2);
++      }
 -      fs::path abspath = str.empty() ? fs::current_path() : fs::absolute(fs::path(str));
 -      add_librarydir(abspath.generic_string());
 +      fs::path abspath = str.empty() ? fs::current_path() : fs::absolute(fs::u8path(str));
@@ -497,7 +522,7 @@ index ed039b2a5e985fc8f76acbf12564f6da640fbee2..28a0c93e696e8c4e7ad7d564ffad7585
      }
    }
 
-@@ -168,5 +170,5 @@ void parser_init()
+@@ -168,5 +174,5 @@ void parser_init()
    if (libpath.empty()) {
      libpath = fs::current_path();
    }

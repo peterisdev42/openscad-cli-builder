@@ -132,7 +132,9 @@ def release_notes(repository):
     body = "\n".join(lines) + (
         f"\n\nNative OpenSCAD `{VERSION}` · `HEADLESS=ON` · `NULLGL=OFF`. "
         f"OpenGL, OpenCSG, CGAL{', Manifold' if MODERN_SOURCE else ''} enabled; "
-        "Qt GUI disabled. 3MF I/O is enabled on Linux and disabled on macOS/Windows. "
+        "Qt GUI disabled. "
+        + ("3MF I/O is enabled on all native targets. " if MODERN_SOURCE else
+           "3MF I/O is enabled on Linux and disabled on macOS/Windows. ") +
         "macOS uses native offscreen OpenGL; Windows bundles Mesa softpipe. "
         "Linux targets glibc 2.35+ and uses the host GL/GLX stack; "
         "headless PNG rendering also requires Xvfb and xauth.\n\n"

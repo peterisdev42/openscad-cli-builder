@@ -13,7 +13,8 @@ import zipfile
 
 from build import (ROOT, SOURCE_COMMIT, SOURCE_TAG, TARGETS, NATIVE_TARGETS, check_architecture,
                    patch_source, patch_legacy_source, patch_modern_source, MODERN_SOURCE, package_name, verify_runtime_dependencies)
-from build import archive_source, patch_windows_unicode, smoke_test, copy_windows_runtime
+from build import (archive_source, copy_windows_runtime, patch_windows_unicode, smoke_test,
+                   SOURCE_IS_SNAPSHOT, WINDOWS_UNICODE_PATCHES, windows_unicode_patch)
 from release import verify_assets, release_assets, release_notes, publish, RELEASE_TAG, release_title_from_commit
 from wasm import WASM_IMAGE, WASM_CAPABILITIES
 
@@ -192,13 +193,19 @@ class PackagingTests(unittest.TestCase):
             for path in (executable, library):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+            minos = '11.0'
             def linked(*args):
+                if args[:3] == ('xcrun', 'vtool', '-show-build'):
+                    return f'      minos {minos if args[-1] == library else "11.0"}\n'
                 if args[1] == '-l':
                     return 'cmd LC_RPATH\ncmdsize 48\npath @executable_path/../Frameworks (offset 12)\n'
                 dependency = '@rpath/library.dylib' if args[-1] == executable else '/usr/lib/libSystem.B.dylib'
                 return f'{args[-1]}:\n\t{dependency} (compatibility version 1.0.0, current version 1.0.0)\n'
             with mock.patch('build.output', side_effect=linked):
                 verify_runtime_dependencies(package, 'macos-arm64')
+                minos = '27.0'
+                with self.assertRaisesRegex(RuntimeError, 'requires macOS 27.0'):
+                    verify_runtime_dependencies(package, 'macos-arm64')
                 library.unlink()
                 with self.assertRaisesRegex(RuntimeError, 'Unbundled runtime dependency'):
                     verify_runtime_dependencies(package, 'macos-arm64')
@@ -299,14 +306,40 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaises((RuntimeError, ValueError)):
                 patch_modern_source(source)
 
-    @unittest.skipUnless(SOURCE_TAG == "openscad-2026.11-RC0", "Unicode patch is pinned to the official RC0")
-    def test_windows_unicode_patch_requires_pristine_rc0(self):
+    @unittest.skipUnless(SOURCE_COMMIT in WINDOWS_UNICODE_PATCHES, "Source has no downstream Unicode patch")
+    def test_windows_unicode_archive_overrides_autocrlf(self):
+        name = "src/FontCache.cc"
+        git = ["git", "-C", str(ROOT / "sources/openscad")]
+        self.assertEqual(subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip(), SOURCE_COMMIT)
+        blob = subprocess.check_output([*git, "cat-file", "blob", f"HEAD:{name}"])
+        blob_id = subprocess.check_output([*git, "rev-parse", f"HEAD:{name}"], text=True).strip()
+        self.assertIn(f"index {blob_id}..", WINDOWS_UNICODE_PATCHES[SOURCE_COMMIT].read_text())
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true",
+        }):
+            raw_tar = subprocess.check_output([*git, "archive", "HEAD", name])
+            with tarfile.open(fileobj=io.BytesIO(raw_tar)) as archive:
+                converted = archive.extractfile(name).read()
+            source = Path(directory) / "source"
+            archive_source(ROOT / "sources/openscad", source)
+            actual = (source / name).read_bytes()
+            for label, contents in (("blob", blob), ("autocrlf archive", converted), ("fixed archive", actual)):
+                crlf = contents.count(b"\r\n")
+                print(f"{name} {label}: SHA256 {hashlib.sha256(contents).hexdigest()}, "
+                      f"CRLF lines {crlf}", flush=True)
+            self.assertEqual(converted, blob.replace(b"\n", b"\r\n"))
+            self.assertGreater(converted.count(b"\r\n"), 0)
+            self.assertEqual(actual, blob)
+            patch_windows_unicode(source, SOURCE_COMMIT)
+
+    @unittest.skipUnless(SOURCE_COMMIT in WINDOWS_UNICODE_PATCHES, "Source has no downstream Unicode patch")
+    def test_windows_unicode_patch_requires_pristine_source(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
             archive_source(ROOT / "sources/openscad", source)
             path = source / "src/openscad.cc"
             original = path.read_bytes()
-            with self.assertRaisesRegex(RuntimeError, "requires the pinned RC0"):
+            with self.assertRaisesRegex(RuntimeError, "requires a pinned upstream"):
                 patch_windows_unicode(source, "0" * 40)
             path.write_bytes(original + b"\n")
             with self.assertRaisesRegex(RuntimeError, "patch preimage: src/openscad.cc"):
@@ -321,6 +354,32 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "patch preimage"):
                 patch_windows_unicode(source, SOURCE_COMMIT)
             self.assertEqual(path.read_bytes(), patched)
+
+    def test_windows_unicode_patch_selection_distinguishes_snapshots_from_unpinned_tags(self):
+        commit = "0" * 40
+        self.assertIsNone(windows_unicode_patch(commit, snapshot=False))
+        self.assertEqual(windows_unicode_patch(commit, snapshot=True).name, "windows-unicode-rc1.patch")
+        for pinned_commit, patch in WINDOWS_UNICODE_PATCHES.items():
+            self.assertEqual(windows_unicode_patch(pinned_commit, snapshot=True), patch)
+
+    @unittest.skipUnless(SOURCE_IS_SNAPSHOT, "Requires the resolved official Snapshot checkout")
+    def test_windows_unicode_patch_checks_snapshot_context_before_applying(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            archive_source(ROOT / "sources/openscad", source)
+            export = source / "src/io/export.cc"
+            original = export.read_bytes()
+            changed = original.replace(b'std::filesystem::path path(filename)', b'std::filesystem::path path(unexpected_filename)')
+            self.assertNotEqual(changed, original)
+            export.write_bytes(changed)
+            with self.assertRaises(subprocess.CalledProcessError):
+                patch_windows_unicode(source, SOURCE_COMMIT, snapshot=True)
+            self.assertFalse((source / "src/platform/WindowsPath.h").exists())
+            self.assertEqual(export.read_bytes(), changed)
+            export.write_bytes(original)
+            patch_windows_unicode(source, SOURCE_COMMIT, snapshot=True)
+            self.assertIn(b"std::filesystem::u8path(filename)", export.read_bytes())
+            self.assertTrue((source / "src/platform/WindowsPath.h").is_file())
 
     def test_architecture_detection_rejects_mislabeled_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
