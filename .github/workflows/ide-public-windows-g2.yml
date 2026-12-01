@@ -1,0 +1,105 @@
+name: IDE Windows G2 public Snapshot
+on:
+  workflow_dispatch:
+    inputs:
+      ide_commit:
+        description: Full scad-ai-ide commit to test
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      IDE_SOURCE: ${{ inputs.ide_commit }}
+      RUNTIME_TAG: openscad-2026.11.30
+      RUNTIME_SHA256: 1e238bb2dee6cbb01a2a01e01558da5c4ee07c1720da297318ad54e25968f7f6
+      BINARY_SHA256: e777d371edda60c2b8115c2445600b01f38ab9718836e8414fd75374696e64bd
+      SCAD_REQUIRE_CLI: '1'
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: peterisdev42/scad-ai-ide
+          ref: ${{ inputs.ide_commit }}
+          path: ide
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ide/package-lock.json
+      - name: Download and verify the public Windows Release ZIP
+        id: runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory evidence | Out-Null
+          $name = 'openscad-cli-windows-x86_64'
+          $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+          gh release download $env:RUNTIME_TAG --repo peterisdev42/openscad-cli-builder --pattern "$name.zip*" --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $published = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
+          $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -cne $env:RUNTIME_SHA256 -or $published -cne $sha) { throw 'Release ZIP SHA256 mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $package = Join-Path $env:RUNNER_TEMP $name
+          Copy-Item (Join-Path $package 'build-info.json') evidence/runtime-build-info.json
+          $meta = Get-Content evidence/runtime-build-info.json -Raw | ConvertFrom-Json
+          if ($meta.tag -cne $env:RUNTIME_TAG -or $meta.target -cne 'windows-x64' -or $meta.builder_commit -cne '5e180b3e10ed2abe2138f5d86a79d45cc5974132' -or $meta.commit -cne 'edbc49b3e4ada43b4cb7762b43e233d30cf870c2' -or $meta.windows_unicode_patch_sha256 -cne '99c69a6f38157b7eb3fdcf0bf232113f62793e6f2b26b9e3c56b2af467bf830f') { throw 'Release build provenance mismatch' }
+          $binary = (Resolve-Path (Join-Path $package 'bin/openscad.exe')).Path
+          $binaryHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($binaryHash -cne $env:BINARY_SHA256) { throw 'Release binary SHA256 mismatch' }
+          $version = & $binary --version 2>&1
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch 'OpenSCAD version 2026\.11\.30') { throw 'Unexpected native version' }
+          @{ archiveSha256 = $sha; publishedSha256 = $published; binarySha256 = $binaryHash; version = "$version"; ideSource = (git -C ide rev-parse HEAD) } | ConvertTo-Json | Set-Content evidence/runtime-identity.json
+          "SCAD_OPENSCAD_EXECUTABLE=$binary" >> $env:GITHUB_ENV
+      - name: Prepare locked native regression fixtures
+        id: prepare
+        working-directory: ide
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IDE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$IDE_SOURCE"
+          npm ci --no-audit --no-fund
+          npm run compile-tests
+      - name: Original Windows Unicode paths matrix
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        working-directory: ide
+        shell: bash
+        run: node scripts/customizer-windows-environment-probe.mjs "$SCAD_OPENSCAD_EXECUTABLE" ../evidence/windows-unicode.json --strict
+      - name: Native Library regression
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        working-directory: ide
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:libraries 2>&1 | tee ../evidence/library.log
+      - name: Native CAD regression
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        working-directory: ide
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:cad:real 2>&1 | tee ../evidence/cad.log
+      - name: Native Customizer parity regression
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        working-directory: ide
+        shell: bash
+        run: node scripts/customizer-native-audit.mjs "$SCAD_OPENSCAD_EXECUTABLE" ../evidence/customizer.json --strict
+      - name: Native Customizer import regression
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        working-directory: ide
+        shell: bash
+        run: node scripts/customizer-native-import-audit.mjs "$SCAD_OPENSCAD_EXECUTABLE" ../evidence/customizer-import.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ide-public-windows-g2
+          path: evidence/
+          if-no-files-found: error
