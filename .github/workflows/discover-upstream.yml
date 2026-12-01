@@ -31,6 +31,7 @@ jobs:
       - name: Discover all release channels
         env:
           GH_TOKEN: ${{ github.token }}
+          SCAD_IDE_PROBE_COMMIT: ${{ vars.SCAD_IDE_PROBE_COMMIT }}
           DISPATCH_BUILDS: ${{ github.event_name == 'schedule' || inputs.dispatch_builds }}
         run: |
           if [[ "$DISPATCH_BUILDS" == true ]]; then

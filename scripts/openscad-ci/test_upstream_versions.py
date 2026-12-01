@@ -1,3 +1,4 @@
+import os
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -64,12 +65,15 @@ class UpstreamTests(unittest.TestCase):
                 {"display_title": "openscad-2027.01-RC1"}]
         result = classify_candidates(candidates, {}, runs)
         self.assertEqual([c["status"] for c in result], ["building", "new", "building", "new"])
-        with patch("discover_upstream.subprocess.run") as run:
+        with patch("discover_upstream.subprocess.run") as run, patch.dict(os.environ, {"SCAD_IDE_PROBE_COMMIT": sha}):
             dispatch_missing(result, "example/builder", "main")
         self.assertEqual(run.call_count, 2)
         commands = [c.args[0] for c in run.call_args_list]
         self.assertIn("source_tag=openscad-2027.02-RC1", commands[0])
         self.assertIn("expected_snapshot_tag=openscad-2027.02.01", commands[1])
+        for command in commands:
+            self.assertIn("skip_existing=true", command)
+            self.assertIn("ide_probe_commit=" + sha, command)
 
     def test_active_snapshot_alias_only_reserves_snapshot_channel(self):
         candidates = [{"tag": "openscad-2027.01", "channel": "stable"},

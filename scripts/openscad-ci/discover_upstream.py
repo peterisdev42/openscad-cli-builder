@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from upstream_versions import api, discover, latest_stable, release_by_tag, remote_tags, snapshot_metadata
+from upstream_versions import SHA_RE, api, discover, latest_stable, release_by_tag, remote_tags, snapshot_metadata
 
 
 def release_pages(repository):
@@ -73,12 +73,17 @@ def classify_candidates(candidates, releases, runs):
 
 
 def dispatch_missing(candidates, repository, branch):
+    probe_commit = os.environ.get("SCAD_IDE_PROBE_COMMIT", "")
+    if probe_commit and not SHA_RE.fullmatch(probe_commit):
+        raise ValueError("SCAD_IDE_PROBE_COMMIT must be a full lowercase Git commit SHA")
     for c in candidates:
         if c["status"] != "new":
             print(f"Skip {c['tag']}: {c['status']}", flush=True)
             continue
         command = ["gh", "workflow", "run", "openscad-cli.yml", "--repo", repository,
                    "--ref", branch, "-f", "skip_existing=true"]
+        if probe_commit:
+            command += ["-f", "ide_probe_commit=" + probe_commit]
         if c["channel"] == "snapshot":
             command += ["-f", "source_tag=latest-snapshot", "-f", "expected_snapshot_tag=" + c["tag"]]
         else:

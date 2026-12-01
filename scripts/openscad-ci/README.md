@@ -41,7 +41,8 @@ Release 标签作为下载入口；实际构建脚本提交以每个包内的 `b
   `openscad-2026.10-TEST4` 对应固定提交 `5a864f17b6b022904004704f64e6168d2cfb8435`。
   递归检出并归档该提交固定的全部子模块，包含 MCAD、Clipper2 和 Manifold。
   使用上游 `OpenSCADExe` 目标及依赖发现，保持 CGAL 和 Manifold 两个后端；
-  关闭 GUI、内置 Python、mimalloc 和 GUI 输入设备驱动；Linux 启用系统 lib3mf，macOS/Windows 关闭可选 3MF。
+  关闭 GUI、内置 Python、mimalloc 和 GUI 输入设备驱动；Linux 使用系统 lib3mf，
+  macOS/Windows 使用校验 SHA-256 后编译的 lib3mf 2.3.2，并随包携带运行库和许可证。
   版本字符串显式设为 `2026.10-TEST4`，资源包包含 shaders、templates 和子模块许可证。
   vcpkg 基线补充 OpenSSL、TBB 及新源码所需的 Boost 组件。
 - 2021.01 的源码 API 补丁仅在选择旧 Tag 时应用，新版使用独立适配，避免混用旧补丁。
@@ -74,7 +75,7 @@ Release 标签作为下载入口；实际构建脚本提交以每个包内的 `b
   不再使用 CGAL 已移除的 `generic_print_polyhedron`。
 - 三角剖分改用 CGAL 官方替代接口 `Projection_traits_3`，按 kernel 保留过滤谓词。
 - `HEADLESS=ON`、`NULLGL=OFF`：不构建 Qt GUI，保留原生离屏 OpenGL、OpenCSG、CGAL
-  及 Cairo/PDF。macOS/Windows 的固定 vcpkg 基线不含 lib3mf；Linux 使用系统 lib3mf，打包时额外检查 3MF 导出。
+  及 Cairo/PDF。此旧版在 Linux 保留系统 lib3mf，macOS/Windows 维持原有格式范围。
 - macOS 部署目标为 11，应用经过 ad-hoc 签名，未公证；最低系统版本仍需实际机器验收。
 
 OpenSCAD 的构建兼容补丁只应用到 `.build/<target>/source` 副本；不会修改子模块源码。
@@ -140,6 +141,11 @@ sudo apt-get install libgl1 libglx-mesa0 libgl1-mesa-dri xvfb xauth
 ```
 
 完整解压后运行 `bin/openscad`。库的 RPATH 使用相对路径，打包后会隐藏构建目录，并执行版本、STL、PNG、3MF 和 OpenGL 检查；失败即打包失败。
+
+对现代原生 CLI，打包还会用 `cube([7,11,13]);` 在解包后的运行环境核验 STL、PNG 和 3MF。
+`native-format-report.json` 包含实际命令、退出码、归档和可执行文件哈希，以及独立解析的几何与格式结果。
+手动触发候选构建时传入 `source_tag=openscad-2026.11-RC0`、`ide_probe_commit=<完整 SHA>`
+并选择开发分支。两个 Windows runner 会对同一 ZIP 保留原原生检查并运行 IDE 的完整 57 项探针。
 
 ## WASM 几何回退
 

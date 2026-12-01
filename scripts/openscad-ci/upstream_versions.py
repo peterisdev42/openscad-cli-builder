@@ -17,6 +17,7 @@ PINNED = {
     "openscad-2021.01": "41f58fe57c03457a3a8b4dc541ef5654ec3e8c78",
     "openscad-2026.10-TEST4": "5a864f17b6b022904004704f64e6168d2cfb8435",
     "openscad-2026.11-RC0": "9ba0cee7c94785fac0ca8dfe040b965a12a25ed1",
+    "openscad-2026.11-RC1": "2127234b37d77786a7b5b49b4493b37606c96cd5",
 }
 
 

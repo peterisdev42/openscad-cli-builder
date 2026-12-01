@@ -14,6 +14,7 @@ from build import ROOT, SOURCE_COMMIT, SOURCE_TAG, TARGETS, MODERN_SOURCE, packa
 from wasm import WASM_IMAGE, WASM_CAPABILITIES
 from release_metadata import release_channel, with_release_header
 from upstream_versions import release_by_tag
+from windows_unicode_probe import PACKAGE as WINDOWS_PACKAGE, verify_acceptance
 
 # The Preview Exporter is a seventh *asset type*, only for the audited RC0
 # release; it must never alter the published asset lists of other source tags.
@@ -217,6 +218,9 @@ def publish(dist, notes, repository):
 def main():
     dist = ROOT / "dist"
     verify_assets(dist)
+    if os.environ.get("VERIFY_WINDOWS_ACCEPTANCE") == "true":
+        verify_acceptance(dist / f"{WINDOWS_PACKAGE}.zip", ROOT / ".build/windows-unicode",
+                          SOURCE_TAG, SOURCE_COMMIT, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"])
     (ROOT / ".build").mkdir(exist_ok=True)
     (ROOT / ".build/release-notes.md").write_text(
         release_notes(os.environ["GITHUB_REPOSITORY"]))

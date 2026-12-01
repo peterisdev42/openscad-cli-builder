@@ -13,6 +13,10 @@ on:
         description: OpenSCAD source to build and release
         type: string
         default: latest-snapshot
+      ide_probe_commit:
+        description: Full scad-ai-ide commit for the Windows 57-case probe
+        type: string
+        default: ''
       expected_commit:
         description: Optional expected upstream commit from discovery
         type: string
@@ -134,6 +138,9 @@ jobs:
         with:
           python-version: '3.11'
           architecture: ${{ runner.os == 'macOS' && runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Regress patched source archiving with Windows autocrlf enabled
+        if: runner.os == 'Windows' && (needs.resolve.outputs.tag == 'openscad-2026.11-RC0' || needs.resolve.outputs.tag == 'openscad-2026.11-RC1')
+        run: python -m unittest discover -s scripts/openscad-ci -p test_packaging.py -k windows_unicode
       - name: Select and report the image's default Xcode toolchain
         if: runner.os == 'macOS'
         run: |
@@ -205,19 +212,6 @@ jobs:
         run: |
           python scripts/openscad-ci/build.py
           python scripts/openscad-ci/preview_exporter/verify_release.py dist
-      - name: Run Phase B Unicode probe on the ZIP
-        if: matrix.target == 'windows-x64' && github.event_name == 'pull_request'
-        run: python scripts/openscad-ci/windows_unicode_probe.py --archive dist/openscad-cli-windows-x86_64.zip --output unicode-report.json
-      - name: Upload Windows Unicode evidence
-        if: always() && matrix.target == 'windows-x64' && github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v6
-        with:
-          name: phase-b-windows-unicode
-          path: |
-            unicode-report.json
-            .build/windows-x64/smoke/smoke.log
-          include-hidden-files: true
-          if-no-files-found: ignore
       - name: Save dependency cache (including partial builds)
         if: always()
         uses: actions/cache/save@v5
@@ -233,6 +227,21 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+      - name: Upload format reports from the relocated native CLI
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-formats-${{ matrix.target }}
+          path: .build/${{ matrix.target }}/native-formats/
+          include-hidden-files: true
+      - name: Upload Windows relocated smoke evidence
+        if: success() && matrix.target == 'windows-x64'
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-relocated-smoke
+          path: .build/windows-x64/smoke/smoke.log
+          include-hidden-files: true
+          if-no-files-found: error
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v6
@@ -244,6 +253,97 @@ jobs:
             .build/**/*.log
             .build/**/CMakeCache.txt
           if-no-files-found: ignore
+
+  windows-unicode:
+    name: Unicode ZIP acceptance (${{ matrix.image }})
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name == 'pull_request' || inputs.ide_probe_commit != '') }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - uses: actions/download-artifact@v7
+        with:
+          name: openscad-cli-windows-x64
+          path: dist
+      - name: Run all 15 native Unicode cases against the builder ZIP
+        env:
+          SCAD_WINDOWS_RUNNER: ${{ matrix.image }}
+        run: python scripts/openscad-ci/windows_unicode_probe.py --archive dist/openscad-cli-windows-x86_64.zip --output ${{ matrix.image }}.json
+      - name: Validate immutable IDE probe revision
+        if: ${{ !cancelled() && inputs.ide_probe_commit != '' }}
+        shell: pwsh
+        env:
+          IDE_PROBE_COMMIT: ${{ inputs.ide_probe_commit }}
+        run: |
+          if ($env:IDE_PROBE_COMMIT -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'ide_probe_commit must be a full lowercase Git commit SHA'
+          }
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() && inputs.ide_probe_commit != '' }}
+        with:
+          repository: peterisdev42/scad-ai-ide
+          ref: ${{ inputs.ide_probe_commit }}
+          path: .build/ide-probe
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() && inputs.ide_probe_commit != '' }}
+        with:
+          node-version: '24'
+      - name: Run the IDE 57-case native Unicode probe on the same bytes
+        if: ${{ !cancelled() && inputs.ide_probe_commit != '' }}
+        shell: pwsh
+        env:
+          IDE_PROBE_COMMIT: ${{ inputs.ide_probe_commit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = (Resolve-Path dist/openscad-cli-windows-x86_64.zip).Path
+          $report = Get-Content "${{ matrix.image }}.json" -Raw | ConvertFrom-Json
+          if ((Get-FileHash $zip).Hash.ToLowerInvariant() -cne $report.zip_sha256) { throw 'Unicode ZIP identity changed' }
+          Expand-Archive -LiteralPath $zip -DestinationPath .build/ide-probe-runtime
+          $cli = (Resolve-Path .build/ide-probe-runtime/openscad-cli-windows-x86_64/bin/openscad.exe).Path
+          if ((Get-FileHash $cli).Hash.ToLowerInvariant() -cne $report.exe_sha256) { throw 'Unicode executable identity changed' }
+          $evidence = Join-Path $PWD "${{ matrix.image }}-ide.json"
+          Push-Location .build/ide-probe
+          try {
+            if ((git rev-parse HEAD) -cne $env:IDE_PROBE_COMMIT) { throw 'IDE probe commit changed' }
+            npm ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            npm run compile-tests
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node scripts/customizer-windows-environment-probe.mjs $cli $evidence --strict
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $cases = (Get-Content $evidence -Raw | ConvertFrom-Json).outcomes
+            if ($cases.Count -ne 57 -or @($cases | Where-Object {
+              $_.status -cne 'PASS' -or $_.triangles -ne 12 -or $_.pathWarning -ne $false
+            }).Count -ne 0) { throw 'Full 57-case Unicode geometry gate failed' }
+          } finally {
+            Pop-Location
+          }
+      - name: Archive the IDE native Unicode report
+        if: always() && inputs.ide_probe_commit != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: ide-windows-unicode-${{ matrix.image }}
+          path: ${{ matrix.image }}-ide.json
+          if-no-files-found: error
+      - name: Upload Unicode results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-unicode-${{ matrix.image }}
+          path: ${{ matrix.image }}.json
+          if-no-files-found: error
 
   linux:
     name: ${{ matrix.target }}
@@ -310,6 +410,13 @@ jobs:
             .build/**/*.log
             .build/**/CMakeCache.txt
           if-no-files-found: ignore
+      - name: Upload Linux native format reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-formats-${{ matrix.target }}
+          path: .build/${{ matrix.target }}/native-formats/
+          include-hidden-files: true
 
   wasm:
     name: wasm
@@ -369,8 +476,8 @@ jobs:
 
   release:
     name: Verify all CLI and RC0 Preview Exporter assets; publish Release
-    needs: [resolve, build, linux, wasm]
-    if: github.event_name != 'pull_request'
+    needs: [resolve, build, windows-unicode, linux, wasm]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.resolve.result == 'success' && needs.build.result == 'success' && needs.linux.result == 'success' && needs.wasm.result == 'success' && (needs.windows-unicode.result == 'success' || inputs.ide_probe_commit == '') }}
     env:
       OPENSCAD_TAG: ${{ needs.resolve.outputs.tag }}
       OPENSCAD_COMMIT: ${{ needs.resolve.outputs.commit }}
@@ -400,7 +507,15 @@ jobs:
           pattern: openscad-cli-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v7
+        if: inputs.ide_probe_commit != ''
+        with:
+          pattern: windows-unicode-*
+          path: .build/windows-unicode
+          merge-multiple: true
       - name: Verify complete release assets and generate unified Release notes
+        env:
+          VERIFY_WINDOWS_ACCEPTANCE: ${{ inputs.ide_probe_commit != '' }}
         run: python3 scripts/openscad-ci/release.py
       - name: Publish complete CLI Release (including RC0 Preview Exporter)
         # Branch builds exercise the full package gate without publishing.

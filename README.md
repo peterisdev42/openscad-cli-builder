@@ -27,6 +27,10 @@ Active or queued builds suppress only their own version; other channels can
 build concurrently. Historical versions are not backfilled.
 A snapshot that advances between discovery and resolution fails safely.
 Source resource layout and patch compatibility are checked before native builds.
+The Windows RC0 and RC1 patches validate their original blobs. Official Snapshots use the RC1 patch
+after checking every patch hunk against their source. Set the repository variable
+`SCAD_IDE_PROBE_COMMIT` to a reachable full IDE commit to run the full 57-case
+matrix on both Windows runners in discovery-triggered builds.
 Newer upstream versions without bundled MCAD use an empty libraries directory
 and a local smoke-test fixture. Older versions retain bundled MCAD testing.
 Vcpkg downloads are cached; install is retried up to three times with the
