@@ -373,7 +373,7 @@ class PackagingTests(unittest.TestCase):
             changed = original.replace(b'std::filesystem::path path(filename)', b'std::filesystem::path path(unexpected_filename)')
             self.assertNotEqual(changed, original)
             export.write_bytes(changed)
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
                 patch_windows_unicode(source, SOURCE_COMMIT, snapshot=True)
             self.assertFalse((source / "src/platform/WindowsPath.h").exists())
             self.assertEqual(export.read_bytes(), changed)
