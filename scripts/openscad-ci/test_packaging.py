@@ -347,7 +347,7 @@ class PackagingTests(unittest.TestCase):
             self.assertFalse((source / "src/platform/WindowsPath.h").exists())
             path.write_bytes(original)
             patch_windows_unicode(source, SOURCE_COMMIT)
-            self.assertIn("fs::u8path(cmd.filename)", path.read_text(encoding="utf-8"))
+            self.assertIn("fs_absolute(fs::u8path(cmd.filename))", path.read_text(encoding="utf-8"))
             self.assertIn('_wgetenv(L"OPENSCADPATH")',
                           (source / "src/core/parsersettings.cc").read_text(encoding="utf-8"))
             patched = path.read_bytes()
