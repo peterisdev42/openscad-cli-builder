@@ -43,6 +43,7 @@ LIB3MF_SHA256 = "6e95b05463209425d80ba0e2244fe42f3c761054f6a9e9275a6c81aafea02d0
 WINDOWS_UNICODE_PATCHES = {
     SOURCE_REVISIONS["openscad-2026.11-RC0"]: HERE / "patches/windows-unicode-rc0.patch",
     SOURCE_REVISIONS["openscad-2026.11-RC1"]: HERE / "patches/windows-unicode-rc1.patch",
+    "bd45a510d17b4e9ea9598e0217e0420011f81b2a": HERE / "patches/windows-unicode-2026.12.14.patch",
 }
 GIT_SOURCE_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf")
 MESA_SHA256 = "e641ae27191d387599219694560d221b7feaa91c900bcec46bf444218ed66025"
@@ -225,8 +226,8 @@ def windows_unicode_patch(commit, snapshot):
     pinned = WINDOWS_UNICODE_PATCHES.get(commit)
     if pinned is not None:
         return pinned
-    if snapshot:
-        return WINDOWS_UNICODE_PATCHES[SOURCE_REVISIONS["openscad-2026.11-RC1"]]
+    # Never reuse the RC1 patch for arbitrary future snapshots. New upstream
+    # commits must have an explicitly audited patch, or build unmodified.
     return None
 
 
@@ -926,7 +927,7 @@ def main():
         path = line.split()[1]
         archive_source(repo / path, source / path)
     patch_source(source)
-    if target == "windows-x64" and (SOURCE_COMMIT in WINDOWS_UNICODE_PATCHES or SOURCE_IS_SNAPSHOT):
+    if target == "windows-x64" and windows_unicode_patch(SOURCE_COMMIT, SOURCE_IS_SNAPSHOT) is not None:
         patch_windows_unicode(source, SOURCE_COMMIT, snapshot=SOURCE_IS_SNAPSHOT)
     if PREVIEW_EXPORTER:
         from preview_exporter.patch import patch_preview_exporter
