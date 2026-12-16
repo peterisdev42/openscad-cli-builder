@@ -358,11 +358,12 @@ class PackagingTests(unittest.TestCase):
     def test_windows_unicode_patch_selection_distinguishes_snapshots_from_unpinned_tags(self):
         commit = "0" * 40
         self.assertIsNone(windows_unicode_patch(commit, snapshot=False))
-        self.assertEqual(windows_unicode_patch(commit, snapshot=True).name, "windows-unicode-rc1.patch")
+        self.assertIsNone(windows_unicode_patch(commit, snapshot=True))
         for pinned_commit, patch in WINDOWS_UNICODE_PATCHES.items():
             self.assertEqual(windows_unicode_patch(pinned_commit, snapshot=True), patch)
 
-    @unittest.skipUnless(SOURCE_IS_SNAPSHOT, "Requires the resolved official Snapshot checkout")
+    @unittest.skipUnless(SOURCE_IS_SNAPSHOT and SOURCE_COMMIT in WINDOWS_UNICODE_PATCHES,
+                         "Requires an audited official Snapshot Unicode patch")
     def test_windows_unicode_patch_checks_snapshot_context_before_applying(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
