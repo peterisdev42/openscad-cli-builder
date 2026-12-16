@@ -636,7 +636,7 @@ index 0299770568db3472ee74cd2f120ba3c4d3341e98..e6ec573edb887c73b1b2f6b86347d9b4
      std::string suffix = path.has_extension() ? path.extension().generic_string().substr(1) : "";
      boost::algorithm::to_lower(suffix);
  
-@@ -593,13 +595,14 @@ int cmdline(const CommandLine& cmd)
+@@ -593,13 +595,13 @@ int cmdline(const CommandLine& cmd)
    }
  
    // Do some minimal checking of output directory before rendering (issue #432)
