@@ -97,7 +97,7 @@ index e96735a3412918531621d71996001da7f4d21d4a..29a545d6c1ebefeb7e3b8db946fcbb89
    {
      static const fs::path empty_path;
 diff --git a/src/core/ImportNode.cc b/src/core/ImportNode.cc
-index c762976fbe4342037d80776e6bb7975d6550e888..9d9e433a3e04b7b201ef31628a34ee8c28e5f663 100644
+index fe86de32244301dc92ba5a4c532518bc9455b59a..9d9e433a3e04b7b201ef31628a34ee8c28e5f663 100644
 --- a/src/core/ImportNode.cc
 +++ b/src/core/ImportNode.cc
 @@ -24,6 +24,8 @@
@@ -207,7 +207,7 @@ index 40ab7d61dcef190ae0d14b254bcd6fd3ec877249..8b4bc2ff5fc530e16c74885f41387265
  
    // If file isn't there, just return and let the cache retain the old file
 diff --git a/src/core/customizer/ParameterObject.cc b/src/core/customizer/ParameterObject.cc
-index 7bce3285c089348ae5fd3740ec387ab3e3e84e08..a545633447dddbd1cb5d1d85774961ee39f0ea7a 100644
+index ca9eee7bfd60167e766080ec17bf15ee1a31281d..a545633447dddbd1cb5d1d85774961ee39f0ea7a 100644
 --- a/src/core/customizer/ParameterObject.cc
 +++ b/src/core/customizer/ParameterObject.cc
 @@ -1,3 +1,5 @@
@@ -226,7 +226,7 @@ index 7bce3285c089348ae5fd3740ec387ab3e3e84e08..a545633447dddbd1cb5d1d85774961ee
    ParameterObjects output;
    for (const auto& assignment : sourceFile->scope->assignments) {
 diff --git a/src/core/lexer.l b/src/core/lexer.l
-index 4f5d453170765d9f684770954174543685793d51..e40c1ca8f33d5ac15e4ecc49c833909510e8dd6f 100644
+index 62aed447db81823edd4f2312c48fa9d15438ebc7..e40c1ca8f33d5ac15e4ecc49c833909510e8dd6f 100644
 --- a/src/core/lexer.l
 +++ b/src/core/lexer.l
 @@ -30,6 +30,8 @@
@@ -510,7 +510,7 @@ index 78151c9abb8827c51248d107d942e5be537f9362..6dc8e65e5fdebba1d14866b8a399e39b
      return;  // included and used files are very likely to be added many times by the parser
    }
 diff --git a/src/io/export.cc b/src/io/export.cc
-index 077c52c422f60d591a096619b96f50e21b9abfb1..8110cab7dd8b865e7a7bac4c637c6780675e0574 100644
+index 28d3f08635ae9308a0aa047ad9a62032a91da19b..8110cab7dd8b865e7a7bac4c637c6780675e0574 100644
 --- a/src/io/export.cc
 +++ b/src/io/export.cc
 @@ -24,5 +24,7 @@
@@ -568,7 +568,7 @@ index 8e7f0e36d79368f66f95ef36ae02002e1d5dd821..205d5b984aab307d22432a8f3f3e782f
  
  fs::path fs_uncomplete(fs::path const& p, fs::path const& base)
 diff --git a/src/openscad.cc b/src/openscad.cc
-index 0299770568db3472ee74cd2f120ba3c4d3341e98..e6ec573edb887c73b1b2f6b86347d9b442967908 100644
+index 1bf7c6cd5eba4e1e5f520cc2dec0d29a66f39b27..e6ec573edb887c73b1b2f6b86347d9b442967908 100644
 --- a/src/openscad.cc
 +++ b/src/openscad.cc
 @@ -24,6 +24,8 @@
