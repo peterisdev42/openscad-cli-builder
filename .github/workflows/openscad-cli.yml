@@ -155,7 +155,12 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: |
-          brew install bison flex pkg-config autoconf autoconf-archive automake libtool ccache gettext
+          # Do not install ccache here: on macos-26-intel its Homebrew
+          # dependency graph triggers source builds of LLVM/Rust and can
+          # consume the entire 6-hour hosted-runner limit. The build does not
+          # configure ccache as a compiler launcher; vcpkg binary caching is
+          # the effective dependency cache for this workflow.
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install bison flex pkg-config autoconf autoconf-archive automake libtool gettext
           {
             echo "$(brew --prefix bison)/bin"
             echo "$(brew --prefix flex)/bin"
@@ -181,7 +186,6 @@ jobs:
           path: |
             .build/vcpkg-cache
             .build/vcpkg-downloads
-            .build/ccache
           key: openscad-deps-v2-${{ matrix.target }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('scripts/openscad-ci/vcpkg.json', 'scripts/openscad-ci/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             openscad-deps-v2-${{ matrix.target }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('scripts/openscad-ci/vcpkg.json', 'scripts/openscad-ci/triplets/**') }}-
@@ -195,8 +199,6 @@ jobs:
           TRIPLET: ${{ matrix.triplet }}
           VCPKG_DOWNLOADS: ${{ github.workspace }}/.build/vcpkg-downloads
           VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.build/vcpkg-cache,readwrite
-          CCACHE_DIR: ${{ github.workspace }}/.build/ccache
-          CCACHE_BASEDIR: ${{ github.workspace }}
         run: python scripts/openscad-ci/build.py
       - name: Build additional macOS ARM64 Preview Exporter for RC0
         if: matrix.target == 'macos-arm64' && needs.resolve.outputs.tag == 'openscad-2026.11-RC0'
@@ -220,7 +222,7 @@ jobs:
             .build/vcpkg-cache
             .build/vcpkg-downloads
             .build/ccache
-          key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
+          key: openscad-deps-v2-${{ matrix.target }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('scripts/openscad-ci/vcpkg.json', 'scripts/openscad-ci/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v6
         with:
           name: openscad-cli-${{ matrix.target }}
