@@ -3,6 +3,11 @@ run-name: >-
   ${{ inputs.expected_snapshot_tag || inputs.source_tag || 'Validate OpenSCAD CLI' }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/openscad-cli.yml
+      - scripts/openscad-ci/**
   pull_request:
     paths:
       - .github/workflows/openscad-cli.yml
